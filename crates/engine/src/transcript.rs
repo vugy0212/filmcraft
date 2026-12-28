@@ -1105,6 +1105,9 @@ fn unchanged(s: &Session, item: ItemId, bases: &[(ItemId, Basis)]) -> bool {
 fn store_in_cache(s: &Session, dir: Option<&std::path::Path>, keys: &[(ItemId, crate::transcript_cache::Key)], fresh: &[Recognised]) {
     let Some(dir) = dir else { return };
     for d in fresh {
+        if d.transcript.words.is_empty() {
+            continue;
+        }
         let Some((_, key)) = keys.iter().find(|(i, _)| *i == d.item) else { continue };
         if current_identity(s, d.item) == Some(key.identity)
             && let Err(e) = crate::transcript_cache::store(dir, key, &d.transcript)
@@ -1543,6 +1546,9 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
         break_pause: d.break_pause,
     };
     let blocks = tx::caption_blocks(&words, &rules, s.sequence_rate());
+    if blocks.is_empty() {
+        return Err(EngineError::Other("no speech words found to create captions (check language in Settings ▸ Media Analysis & Transcription or Sequence ▸ Transcribe Sequence…)".into()));
+    }
     let format = str_p(p, "format").and_then(CaptionFormat::from_name).unwrap_or_default();
     let name = str_p(p, "name").unwrap_or("Transcript").to_string();
     let n = blocks.len();
