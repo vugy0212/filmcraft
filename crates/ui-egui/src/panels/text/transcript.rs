@@ -137,6 +137,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                 ("removeFillers", "transcript.removeFillers", false),
                 ("removePauses", "transcript.removePauses", false),
                 ("createCaptions", "transcript.createCaptions", false),
+                ("createReelsCaptions", "transcript.createReelsCaptions", false),
                 ("export", "transcript.export", false),
             ]
             .into_iter()

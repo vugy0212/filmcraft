@@ -930,12 +930,13 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             .collect()
     };
     let auto_captions = bool_p(p, "createCaptions").unwrap_or(false);
+    let reels_captions = bool_p(p, "reels").unwrap_or(false);
     // everything came from the cache: nothing to recognise, so no model and no job
     if work.is_empty() {
         let items = report(&done);
         apply_transcripts(s, done, &done_bases)?;
         if auto_captions {
-            create_captions(s, &json!({}))?;
+            create_captions(s, &json!({"reels": reels_captions}))?;
         }
         return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
     }
@@ -965,7 +966,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         let items = report(&done);
         apply_transcripts(s, done, &done_bases)?;
         if auto_captions {
-            create_captions(s, &json!({}))?;
+            create_captions(s, &json!({"reels": reels_captions}))?;
         }
         return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
     }
@@ -978,7 +979,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let id = job.id;
     let reused = !done.is_empty();
     let stage = Arc::new(std::sync::Mutex::new(None));
-    s.transcribe_jobs.push(PendingTranscribe { stage: stage.clone(), job: id, epoch: s.document_epoch, results, bases: done_bases, cached: done, cache, keys, create_captions: auto_captions });
+    s.transcribe_jobs.push(PendingTranscribe { stage: stage.clone(), job: id, epoch: s.document_epoch, results, bases: done_bases, cached: done, cache, keys, create_captions: auto_captions, reels_captions });
     crate::narration::spawn(s, job, false, "filmcraft-transcribe", move || {
         let t0 = web_time::Instant::now();
         // the model loads here, in the job: a failure ends the job with its reason
@@ -1132,6 +1133,7 @@ pub struct PendingTranscribe {
     cache: Option<std::path::PathBuf>,
     keys: Vec<(ItemId, crate::transcript_cache::Key)>,
     create_captions: bool,
+    reels_captions: bool,
 }
 
 impl PendingTranscribe {
@@ -1266,7 +1268,7 @@ pub fn poll(s: &mut Session) {
         match apply_transcripts(s, done, &pj.bases) {
             Ok(0) => {
                 if pj.create_captions
-                    && let Err(e) = create_captions(s, &json!({}))
+                    && let Err(e) = create_captions(s, &json!({"reels": pj.reels_captions}))
                 {
                     s.error_toast("transcript.createCaptions", format!("Create Captions: {e}"));
                 }
@@ -1275,7 +1277,7 @@ pub fn poll(s: &mut Session) {
                 job_outcome(s, pj.job, &format!("stored for {} clip(s); {n} deleted or changed meanwhile were left as they are", total - n));
                 s.toast(format!("Transcribe: {n} clip(s) were deleted or changed meanwhile (new footage or another transcript) and were left as they are"));
                 if pj.create_captions
-                    && let Err(e) = create_captions(s, &json!({}))
+                    && let Err(e) = create_captions(s, &json!({"reels": pj.reels_captions}))
                 {
                     s.error_toast("transcript.createCaptions", format!("Create Captions: {e}"));
                 }
@@ -1536,25 +1538,36 @@ fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
     let words = sequence_words(s);
+    let reels = str_p(p, "style").is_some_and(|st| st.eq_ignore_ascii_case("reels")) || bool_p(p, "reels").unwrap_or(false);
     let d = CaptionRules::default();
     let rules = CaptionRules {
-        max_chars: u64_p(p, "maxChars").map(|n| n as usize).unwrap_or(d.max_chars),
-        lines: u64_p(p, "lines").map(|n| n as usize).unwrap_or(d.lines),
-        min_duration: f64_p(p, "minSeconds").map(Tick::from_seconds_f64).unwrap_or(d.min_duration),
-        max_duration: f64_p(p, "maxSeconds").map(Tick::from_seconds_f64).unwrap_or(d.max_duration),
-        gap_frames: p.get("gapFrames").and_then(Value::as_i64).unwrap_or(d.gap_frames),
-        break_pause: d.break_pause,
+        max_chars: u64_p(p, "maxChars").map(|n| n as usize).unwrap_or(if reels { 16 } else { d.max_chars }),
+        lines: u64_p(p, "lines").map(|n| n as usize).unwrap_or(if reels { 1 } else { d.lines }),
+        min_duration: f64_p(p, "minSeconds").map(Tick::from_seconds_f64).unwrap_or(if reels { Tick::from_seconds_f64(0.15) } else { d.min_duration }),
+        max_duration: f64_p(p, "maxSeconds").map(Tick::from_seconds_f64).unwrap_or(if reels { Tick::from_seconds_f64(1.8) } else { d.max_duration }),
+        gap_frames: p.get("gapFrames").and_then(Value::as_i64).unwrap_or(if reels { 0 } else { d.gap_frames }),
+        break_pause: if reels { Tick::from_seconds_f64(0.35) } else { d.break_pause },
     };
     let blocks = tx::caption_blocks(&words, &rules, s.sequence_rate());
     if blocks.is_empty() {
         return Err(EngineError::Other("no speech words found to create captions (check language in Settings ▸ Media Analysis & Transcription or Sequence ▸ Transcribe Sequence…)".into()));
     }
     let format = str_p(p, "format").and_then(CaptionFormat::from_name).unwrap_or_default();
-    let name = str_p(p, "name").unwrap_or("Transcript").to_string();
+    let name = str_p(p, "name").unwrap_or(if reels { "Reels" } else { "Transcript" }).to_string();
     let n = blocks.len();
-    let tid = s.edit_sequence("Create Captions", |q, ctx, st| {
+    let tid = s.edit_sequence(if reels { "Create Reels Captions" } else { "Create Captions" }, |q, ctx, st| {
         let tid = TrackId(ctx.alloc());
         let mut t = CaptionTrack::new(tid, name, format);
+        if reels {
+            t.style.size = 76.0;
+            t.style.color = [255, 255, 255, 255];
+            t.style.background = false;
+            t.style.outline = 6.0;
+            t.style.outline_color = [0, 0, 0, 255];
+            t.style.font_style = "Bold".into();
+            t.style.anchor = filmcraft_project::CaptionAnchor::Bottom;
+            t.style.margin = 0.14;
+        }
         t.captions = tx::blocks_to_captions(&blocks, ctx);
         q.caption_tracks.insert(0, t);
         st.caption_selection.clear();
@@ -1816,6 +1829,22 @@ fn transcribe_to_captions(s: &mut Session, p: &Value) -> Result<Value> {
     generate(s, &params)
 }
 
+fn transcribe_to_reels_captions(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut params = if p.is_object() { p.clone() } else { json!({}) };
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert("reels".into(), json!(true));
+    }
+    transcribe_to_captions(s, &params)
+}
+
+fn create_reels_captions(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut params = if p.is_object() { p.clone() } else { json!({}) };
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert("reels".into(), json!(true));
+    }
+    create_captions(s, &params)
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![
         spec(
@@ -1831,9 +1860,27 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.transcribeToCaptions",
             "Transcribe to Captions…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"language":"en|auto"?,"wait":bool=true}"#,
+            r#"{"items":[id]?,"language":"en|auto"?,"reels":bool=false,"wait":bool=true}"#,
             can_transcribe,
             transcribe_to_captions,
+            true,
+        ),
+        spec(
+            "transcript.transcribeToReelsCaptions",
+            "Transcribe to Reels Captions…",
+            &["Sequence", "Transcript"],
+            r#"{"items":[id]?,"language":"en|auto"?,"wait":bool=true}"#,
+            can_transcribe,
+            transcribe_to_reels_captions,
+            true,
+        ),
+        spec(
+            "transcript.createReelsCaptions",
+            "Create Reels Captions",
+            &["Sequence", "Transcript"],
+            r#"{"format":"Subtitle"?,"name":str?}"#,
+            has_transcript,
+            create_reels_captions,
             true,
         ),
         spec(
