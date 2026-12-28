@@ -64,7 +64,9 @@ impl OpenFolder {
 impl Session {
     /// A desktop editor explicitly allowed to read and publish local project folders.
     pub fn local_folder_editor() -> Self {
-        Self { project_folders: true, ..Self::default() }
+        let transcriber = crate::transcript::models_dir()
+            .map(|d| Arc::new(crate::tinyasr_transcriber::TinyAsrTranscriber::new(d.join("tinyasr"))) as Arc<dyn craft_asr::transcribe::Transcriber>);
+        Self { project_folders: true, transcriber, ..Self::default() }
     }
 
     pub(crate) fn attach_folder(&mut self, snapshot: FolderSnapshot, baseline: Option<Project>) {

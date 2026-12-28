@@ -56,6 +56,8 @@ image = { version = "0.25", default-features = false, features = ["png", "gif"] 
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dirs = "7"
+tinyasr = { workspace = true }
+flate2 = { workspace = true }
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }

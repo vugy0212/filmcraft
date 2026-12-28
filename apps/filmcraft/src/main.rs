@@ -635,6 +635,11 @@ fn app_creator(
             }),
         );
         let mut session = if project_folders { Session::local_folder_editor() } else { Session::default() };
+        if session.transcriber.is_none()
+            && let Some(dir) = filmcraft_engine::transcript::models_dir()
+        {
+            session.transcriber = Some(Arc::new(filmcraft_engine::tinyasr_transcriber::TinyAsrTranscriber::new(dir.join("tinyasr"))));
+        }
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
             cfg.local_offset = local_offset;

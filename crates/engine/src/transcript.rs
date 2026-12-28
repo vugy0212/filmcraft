@@ -929,10 +929,14 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             })
             .collect()
     };
+    let auto_captions = bool_p(p, "createCaptions").unwrap_or(false);
     // everything came from the cache: nothing to recognise, so no model and no job
     if work.is_empty() {
         let items = report(&done);
         apply_transcripts(s, done, &done_bases)?;
+        if auto_captions {
+            create_captions(s, &json!({}))?;
+        }
         return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
     }
     // the model is checked (not loaded) only when something needs recognising
@@ -960,6 +964,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let items = report(&done);
         apply_transcripts(s, done, &done_bases)?;
+        if auto_captions {
+            create_captions(s, &json!({}))?;
+        }
         return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
     }
     // in the background (the app): progress and Cancel; `poll` stores the result
@@ -971,7 +978,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let id = job.id;
     let reused = !done.is_empty();
     let stage = Arc::new(std::sync::Mutex::new(None));
-    s.transcribe_jobs.push(PendingTranscribe { stage: stage.clone(), job: id, epoch: s.document_epoch, results, bases: done_bases, cached: done, cache, keys });
+    s.transcribe_jobs.push(PendingTranscribe { stage: stage.clone(), job: id, epoch: s.document_epoch, results, bases: done_bases, cached: done, cache, keys, create_captions: auto_captions });
     crate::narration::spawn(s, job, false, "filmcraft-transcribe", move || {
         let t0 = web_time::Instant::now();
         // the model loads here, in the job: a failure ends the job with its reason
@@ -1121,6 +1128,7 @@ pub struct PendingTranscribe {
     /// The media cache folder the recognised transcripts go to, and their keys.
     cache: Option<std::path::PathBuf>,
     keys: Vec<(ItemId, crate::transcript_cache::Key)>,
+    create_captions: bool,
 }
 
 impl PendingTranscribe {
@@ -1253,10 +1261,21 @@ pub fn poll(s: &mut Session) {
         done.extend(fresh);
         let total = done.len();
         match apply_transcripts(s, done, &pj.bases) {
-            Ok(0) => {}
+            Ok(0) => {
+                if pj.create_captions
+                    && let Err(e) = create_captions(s, &json!({}))
+                {
+                    s.error_toast("transcript.createCaptions", format!("Create Captions: {e}"));
+                }
+            }
             Ok(n) => {
                 job_outcome(s, pj.job, &format!("stored for {} clip(s); {n} deleted or changed meanwhile were left as they are", total - n));
                 s.toast(format!("Transcribe: {n} clip(s) were deleted or changed meanwhile (new footage or another transcript) and were left as they are"));
+                if pj.create_captions
+                    && let Err(e) = create_captions(s, &json!({}))
+                {
+                    s.error_toast("transcript.createCaptions", format!("Create Captions: {e}"));
+                }
             }
             Err(e) => {
                 job_outcome(s, pj.job, &format!("nothing was stored: {e}"));
@@ -1764,15 +1783,51 @@ fn fetch_model(_: &std::path::Path, _: &'static asr::models::ModelInfo, _: &film
     Err("model downloads are not available in this build (built without the `speech-download` feature)".into())
 }
 
+fn transcribe_to_captions(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut params = if p.is_object() { p.clone() } else { json!({}) };
+    if params.get("items").is_none()
+        && let Some(seq) = s.active_sequence()
+        && !s.state.selection.is_empty()
+    {
+        let mut items = Vec::new();
+        for cid in &s.state.selection {
+            if let Some((_, item)) = seq.find_item(*cid)
+                && let Some((root, _, _)) = s.project.resolve_media(item.item)
+                && !items.contains(&root.0)
+            {
+                items.push(root.0);
+            }
+        }
+        if !items.is_empty()
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("items".into(), json!(items));
+        }
+    }
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert("createCaptions".into(), json!(true));
+    }
+    generate(s, &params)
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![
         spec(
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"merge":bool?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?,"wait":bool=true}"#,
+            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"merge":bool?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?,"createCaptions":bool=false,"wait":bool=true}"#,
             can_transcribe,
             generate,
+            true,
+        ),
+        spec(
+            "transcript.transcribeToCaptions",
+            "Transcribe to Captions…",
+            &["Sequence", "Transcript"],
+            r#"{"items":[id]?,"language":"en|auto"?,"wait":bool=true}"#,
+            can_transcribe,
+            transcribe_to_captions,
             true,
         ),
         spec(

@@ -76,6 +76,8 @@ pub mod speech_models;
 pub mod stabilizer;
 pub mod still_migration;
 pub mod sync;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tinyasr_transcriber;
 pub mod transcript;
 pub mod transcript_cache;
 pub mod transcript_export;

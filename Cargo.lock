@@ -4338,6 +4338,7 @@ dependencies = [
  "filmcraft-text",
  "filmcraft-time",
  "filmcraft-tts",
+ "flate2",
  "image",
  "log",
  "rayon",
@@ -4346,6 +4347,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tinyasr",
  "web-time",
 ]
 
@@ -10044,6 +10046,10 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"
